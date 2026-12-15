@@ -14,12 +14,14 @@ import {
   FileSpreadsheet,
   CalendarClock,
   Wallet,
+  Bike,
 } from 'lucide-react';
 
 interface SidebarProps {
   currentTab: string;
   onSelectTab: (tab: string) => void;
   cartCount: number;
+  deliveryPendingCount?: number;
   operadorNome: string;
   operadorEmail?: string;
   isAuthenticated: boolean;
@@ -40,6 +42,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   currentTab,
   onSelectTab,
   cartCount,
+  deliveryPendingCount = 0,
   operadorNome,
   operadorEmail,
   isAuthenticated,
@@ -54,6 +57,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: ShoppingCart,
       badge: cartCount > 0 ? cartCount : undefined,
       highlight: true,
+    },
+    {
+      id: 'delivery',
+      label: 'Pedidos & Delivery',
+      icon: Bike,
+      badge: deliveryPendingCount > 0 ? deliveryPendingCount : undefined,
     },
     {
       id: 'dashboard',

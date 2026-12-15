@@ -27,6 +27,7 @@ import {
 import { playBeep } from '../../utils/formatters';
 import schemaSql from '../../lib/supabase/schema.sql?raw';
 import migrationV2Sql from '../../lib/supabase/migration_v2_compras_lotes_financeiro.sql?raw';
+import migrationV3Sql from '../../lib/supabase/migration_v3_delivery.sql?raw';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 
 interface ConfiguracoesScreenProps {
@@ -61,8 +62,13 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
   const [syncFeedback, setSyncFeedback] = useState<string>('');
   const [copiedSql, setCopiedSql] = useState<boolean>(false);
   const [isConfirmDisconnectOpen, setIsConfirmDisconnectOpen] = useState<boolean>(false);
-  const [selectedSqlTab, setSelectedSqlTab] = useState<'v2' | 'v1'>('v2');
-  const activeSqlContent = selectedSqlTab === 'v2' ? migrationV2Sql : schemaSql;
+  const [selectedSqlTab, setSelectedSqlTab] = useState<'v3' | 'v2' | 'v1'>('v3');
+  const activeSqlContent =
+    selectedSqlTab === 'v3'
+      ? migrationV3Sql
+      : selectedSqlTab === 'v2'
+      ? migrationV2Sql
+      : schemaSql;
 
   useEffect(() => {
     setFormData(configLoja);
@@ -165,7 +171,9 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
     link.setAttribute('href', url);
     link.setAttribute(
       'download',
-      selectedSqlTab === 'v2'
+      selectedSqlTab === 'v3'
+        ? 'mercadinho_paranagua_etapa3_delivery.sql'
+        : selectedSqlTab === 'v2'
         ? 'mercadinho_paranagua_etapa2_compras_lotes_financeiro.sql'
         : 'mercadinho_paranagua_schema.sql'
     );
@@ -374,7 +382,21 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
           {/* Visualizador de Script SQL */}
           <div className="rounded-lg border border-slate-800 bg-slate-900 overflow-hidden">
             <div className="p-2.5 bg-slate-950 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedSqlTab('v3');
+                    setCopiedSql(false);
+                  }}
+                  className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors ${
+                    selectedSqlTab === 'v3'
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-900 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Etapa 3: Delivery & Loja Online
+                </button>
                 <button
                   type="button"
                   onClick={() => {

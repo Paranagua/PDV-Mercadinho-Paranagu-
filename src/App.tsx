@@ -10,10 +10,13 @@ import { VendasScreen } from './components/vendas/VendasScreen';
 import { ComprasScreen } from './components/compras/ComprasScreen';
 import { LotesScreen } from './components/lotes/LotesScreen';
 import { FinanceiroScreen } from './components/financeiro/FinanceiroScreen';
+import { DeliveryAdminScreen } from './components/delivery/DeliveryAdminScreen';
+import { LojaOnlineScreen } from './components/delivery/LojaOnlineScreen';
 import { ConfiguracoesScreen } from './components/configuracoes/ConfiguracoesScreen';
 import { AuthScreen } from './components/auth/AuthScreen';
 import { ConfiguracaoLoja, Venda } from './types';
 import { CONFIG_PADRAO, getConfiguracoesLoja } from './lib/storage';
+import { getPedidosDelivery } from './lib/storage/delivery';
 import {
   getOperatorDisplayName,
   getSupabase,
@@ -22,11 +25,19 @@ import {
 } from './lib/supabase/client';
 import { AlertCircle, ArrowRight } from 'lucide-react';
 
+function isStorefrontQueryActive(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  return params.get('loja') === '1' || window.location.hash === '#/loja';
+}
+
 export default function App() {
+  const [storefrontMode, setStorefrontMode] = useState<boolean>(() => isStorefrontQueryActive());
   const [currentTab, setCurrentTab] = useState<string>('pdv');
   const [configLoja, setConfigLoja] = useState<ConfiguracaoLoja>(CONFIG_PADRAO);
   const [selectedVendaToView, setSelectedVendaToView] = useState<Venda | null>(null);
   const [cartCount, setCartCount] = useState<number>(0);
+  const [deliveryPendingCount, setDeliveryPendingCount] = useState<number>(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
 
   // Estado de Conexão e Autenticação Supabase
@@ -132,6 +143,48 @@ export default function App() {
     setCartCount(0);
   };
 
+  useEffect(() => {
+    if (storefrontMode) return;
+    if (supabaseConfigured && !session) return;
+
+    const refreshDeliveryBadge = async () => {
+      const { pedidos } = await getPedidosDelivery();
+      const active = pedidos.filter(
+        (p) =>
+          p.status === 'NOVO' ||
+          p.status === 'EM_SEPARACAO' ||
+          p.status === 'SAIU_ENTREGA' ||
+          p.status === 'PRONTO_RETIRADA'
+      ).length;
+      setDeliveryPendingCount(active);
+    };
+
+    refreshDeliveryBadge();
+    const timer = setInterval(refreshDeliveryBadge, 20000);
+    return () => clearInterval(timer);
+  }, [storefrontMode, supabaseConfigured, session]);
+
+  const handleOpenStorefrontPreview = () => {
+    setStorefrontMode(true);
+  };
+
+  const handleExitStorefront = () => {
+    setStorefrontMode(false);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('loja') || url.hash === '#/loja') {
+        url.searchParams.delete('loja');
+        url.hash = '';
+        window.history.replaceState({}, '', url.toString());
+      }
+    }
+  };
+
+  // Loja Online pública para clientes (sem exigir login)
+  if (storefrontMode) {
+    return <LojaOnlineScreen onExitStorefront={handleExitStorefront} />;
+  }
+
   if (authChecking) {
     return (
       <div className="h-screen w-screen bg-slate-950 text-slate-300 flex flex-col items-center justify-center gap-3">
@@ -166,6 +219,7 @@ export default function App() {
         currentTab={currentTab}
         onSelectTab={setCurrentTab}
         cartCount={cartCount}
+        deliveryPendingCount={deliveryPendingCount}
         operadorNome={operadorNome}
         operadorEmail={operadorEmail}
         isAuthenticated={isAuthenticated}
@@ -244,6 +298,15 @@ export default function App() {
               configLoja={configLoja}
               selectedVendaFromExternal={selectedVendaToView}
               onClearExternalVenda={() => setSelectedVendaToView(null)}
+            />
+          )}
+
+          {currentTab === 'delivery' && (
+            <DeliveryAdminScreen
+              configLoja={configLoja}
+              operadorNome={operadorNome}
+              onOpenStorefrontPreview={handleOpenStorefrontPreview}
+              onPendingCountChange={setDeliveryPendingCount}
             />
           )}
 

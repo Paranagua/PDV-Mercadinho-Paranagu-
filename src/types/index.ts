@@ -240,3 +240,96 @@ export interface DashboardMetrics {
   }[];
   ultimasVendas: Venda[];
 }
+
+// =============================================================================
+// ETAPA 3: PDV + DELIVERY (LOJA ONLINE, BAIRROS, EXCEÇÕES DE RUA E PEDIDOS)
+// =============================================================================
+export type TipoEntregaDelivery = 'ENTREGA' | 'RETIRADA';
+
+export type StatusPedidoDelivery =
+  | 'NOVO'
+  | 'EM_SEPARACAO'
+  | 'SAIU_ENTREGA'
+  | 'PRONTO_RETIRADA'
+  | 'CONCLUIDO'
+  | 'CANCELADO';
+
+export interface ExcecaoRuaDelivery {
+  id: string;
+  bairro_id: string;
+  nome_rua: string;
+  taxa_entrega: number;
+  ativo: boolean;
+  observacao?: string;
+  created_at?: string;
+}
+
+export interface BairroDelivery {
+  id: string;
+  nome_bairro: string;
+  taxa_entrega: number;
+  tempo_estimado: string;
+  ativo: boolean;
+  excecoes_rua?: ExcecaoRuaDelivery[];
+  created_at?: string;
+}
+
+export interface ConfiguracaoDelivery {
+  id?: string;
+  loja_aberta: boolean;
+  aceita_retirada: boolean;
+  pedido_minimo: number;
+  tempo_retirada: string;
+  whatsapp_loja: string;
+  mensagem_boas_vindas: string;
+  chave_pix?: string;
+}
+
+export interface ProdutoLojaPublica {
+  id: string;
+  nome: string;
+  categoria: string;
+  preco_venda: number;
+  unidade: string;
+  estoque_disponivel: number;
+}
+
+export interface ItemPedidoDelivery {
+  id?: string;
+  pedido_id?: string;
+  produto_id: string;
+  nome_produto: string;
+  unidade: string;
+  quantidade: number;
+  preco_unitario: number;
+  subtotal: number;
+}
+
+export interface PedidoDelivery {
+  id: string;
+  numero_pedido: number;
+  codigo_acompanhamento: string;
+  tipo_entrega: TipoEntregaDelivery;
+  status: StatusPedidoDelivery;
+  cliente_nome: string;
+  cliente_telefone: string;
+  bairro_id?: string | null;
+  bairro_nome?: string;
+  endereco_rua?: string;
+  endereco_numero?: string;
+  endereco_complemento?: string;
+  ponto_referencia?: string;
+  taxa_entrega: number;
+  regra_taxa_aplicada?: string;
+  subtotal_produtos: number;
+  total_pedido: number;
+  forma_pagamento: FormaPagamento;
+  troco_para?: number | null;
+  observacoes?: string;
+  motivo_cancelamento?: string;
+  venda_id?: string | null;
+  itens: ItemPedidoDelivery[];
+  created_at: string;
+  updated_at?: string;
+}
+

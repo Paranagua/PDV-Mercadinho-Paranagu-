@@ -14,6 +14,7 @@ interface HeaderProps {
 
 const TAB_TITLES: Record<string, string> = {
   pdv: 'Frente de Caixa (PDV)',
+  delivery: 'Pedidos & Loja Online (Delivery)',
   dashboard: 'Visão Geral & Indicadores',
   produtos: 'Cadastro & Consulta de Produtos',
   estoque: 'Controle de Estoque & Movimentações',
