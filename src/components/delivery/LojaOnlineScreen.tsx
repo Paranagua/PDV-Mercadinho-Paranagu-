@@ -37,6 +37,7 @@ import {
   getCatalogoLojaPublico,
   RespostaPedidoPublico,
 } from '../../lib/storage/delivery';
+import { isSupabaseConfigured } from '../../lib/supabase/client';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 
 interface LojaOnlineScreenProps {
@@ -890,6 +891,18 @@ export const LojaOnlineScreen: React.FC<LojaOnlineScreenProps> = ({ onExitStoref
           </div>
         </div>
       </div>
+
+      {/* Aviso se aberta externamente sem conexão ao Supabase */}
+      {!isSupabaseConfigured() && !onExitStorefront && (
+        <div className="max-w-7xl mx-auto w-full px-4 sm:px-6 mt-4">
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
+            <span>
+              <strong>Loja sem vínculo ao banco na nuvem:</strong> em aba anônima ou outro aparelho, copie o link usando o botão <strong>"Copiar Link da Loja"</strong> dentro de <em>Pedidos &amp; Delivery</em> (ou configure <code>VITE_SUPABASE_URL</code> e <code>VITE_SUPABASE_ANON_KEY</code> no ambiente).
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Erro de carregamento */}
       {loadError && (

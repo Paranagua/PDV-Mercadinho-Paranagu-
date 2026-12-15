@@ -27,12 +27,27 @@ import { AlertCircle, ArrowRight } from 'lucide-react';
 
 function isStorefrontQueryActive(): boolean {
   if (typeof window === 'undefined') return false;
-  const params = new URLSearchParams(window.location.search);
-  return params.get('loja') === '1' || window.location.hash === '#/loja';
+  const search = window.location.search || '';
+  const pathname = window.location.pathname || '/';
+  const params = new URLSearchParams(search);
+
+  if (params.has('loja') || window.location.hash === '#/loja') {
+    return true;
+  }
+  // Detecta sufixo direto pelo nome fantasia na query (ex: ?mercadinho-paranagua)
+  if (/^\?[a-z0-9][a-z0-9-]*$/i.test(search)) {
+    return true;
+  }
+  // Detecta também se acessado via caminho amigável (ex: /mercadinho-paranagua)
+  if (pathname !== '/' && pathname !== '/index.html' && !pathname.includes('.')) {
+    return true;
+  }
+  return false;
 }
 
 export default function App() {
   const [storefrontMode, setStorefrontMode] = useState<boolean>(() => isStorefrontQueryActive());
+  const [storefrontOpenedFromPanel, setStorefrontOpenedFromPanel] = useState<boolean>(false);
   const [currentTab, setCurrentTab] = useState<string>('pdv');
   const [configLoja, setConfigLoja] = useState<ConfiguracaoLoja>(CONFIG_PADRAO);
   const [selectedVendaToView, setSelectedVendaToView] = useState<Venda | null>(null);
@@ -165,24 +180,29 @@ export default function App() {
   }, [storefrontMode, supabaseConfigured, session]);
 
   const handleOpenStorefrontPreview = () => {
+    setStorefrontOpenedFromPanel(true);
     setStorefrontMode(true);
   };
 
   const handleExitStorefront = () => {
     setStorefrontMode(false);
+    setStorefrontOpenedFromPanel(false);
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
-      if (url.searchParams.has('loja') || url.hash === '#/loja') {
-        url.searchParams.delete('loja');
-        url.hash = '';
-        window.history.replaceState({}, '', url.toString());
-      }
+      url.pathname = '/';
+      url.search = '';
+      url.hash = '';
+      window.history.replaceState({}, '', url.toString());
     }
   };
 
-  // Loja Online pública para clientes (sem exigir login)
+  // Loja Online pública para clientes (sem exigir login; sem botão de voltar ao painel quando acessada externamente)
   if (storefrontMode) {
-    return <LojaOnlineScreen onExitStorefront={handleExitStorefront} />;
+    return (
+      <LojaOnlineScreen
+        onExitStorefront={storefrontOpenedFromPanel ? handleExitStorefront : undefined}
+      />
+    );
   }
 
   if (authChecking) {

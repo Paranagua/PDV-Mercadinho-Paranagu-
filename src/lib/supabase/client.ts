@@ -20,7 +20,87 @@ function isValidHttpUrl(value: string): boolean {
   }
 }
 
+export function hasEnvSupabaseConfig(): boolean {
+  const envUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim();
+  const envKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+  return Boolean(
+    envUrl &&
+      envKey &&
+      isValidHttpUrl(envUrl) &&
+      !envUrl.includes('EXAMPLE') &&
+      !envKey.includes('EXAMPLE')
+  );
+}
+
+function getStorefrontHashConfig(): { url: string; anonKey: string } | null {
+  if (typeof window === 'undefined') return null;
+  const hash = window.location.hash || '';
+  if (!hash.startsWith('#cfg=')) return null;
+  try {
+    const raw = hash.slice(5);
+    const b64 = raw.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+    const json = decodeURIComponent(escape(atob(padded)));
+    const parsed = JSON.parse(json);
+    if (
+      parsed &&
+      typeof parsed.u === 'string' &&
+      typeof parsed.k === 'string' &&
+      isValidHttpUrl(parsed.u.trim()) &&
+      parsed.k.trim().length > 10
+    ) {
+      return { url: parsed.u.trim(), anonKey: parsed.k.trim() };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function slugifyStoreName(nomeFantasia?: string): string {
+  const slug = (nomeFantasia || 'mercadinho-paranagua')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug || 'loja-online';
+}
+
+export function buildPublicStorefrontUrl(nomeFantasia?: string): string {
+  const slug = slugifyStoreName(nomeFantasia);
+  if (typeof window === 'undefined') return `?${slug}`;
+  const cleanPath = window.location.pathname === '/index.html' ? '/' : window.location.pathname;
+  const baseUrl = `${window.location.origin}${cleanPath}?${slug}`;
+  if (hasEnvSupabaseConfig()) {
+    return baseUrl;
+  }
+  const cfg = getSupabaseConfig();
+  if (cfg.isConfigured && cfg.url && cfg.anonKey) {
+    try {
+      const payload = JSON.stringify({ u: cfg.url, k: cfg.anonKey });
+      const b64 = btoa(unescape(encodeURIComponent(payload)))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '');
+      return `${baseUrl}#cfg=${b64}`;
+    } catch {
+      return baseUrl;
+    }
+  }
+  return baseUrl;
+}
+
 export function getSupabaseConfig(): { url: string; anonKey: string; isConfigured: boolean } {
+  const hashCfg = getStorefrontHashConfig();
+  if (hashCfg) {
+    return {
+      url: hashCfg.url,
+      anonKey: hashCfg.anonKey,
+      isConfigured: true,
+    };
+  }
+
   if (typeof window !== 'undefined') {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
