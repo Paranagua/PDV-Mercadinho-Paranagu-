@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Session } from '@supabase/supabase-js';
 import { Sidebar } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
 import { PDVScreen } from './components/pdv/PDVScreen';
@@ -6,35 +7,96 @@ import { DashboardScreen } from './components/dashboard/DashboardScreen';
 import { ProdutosScreen } from './components/produtos/ProdutosScreen';
 import { EstoqueScreen } from './components/estoque/EstoqueScreen';
 import { VendasScreen } from './components/vendas/VendasScreen';
+import { ComprasScreen } from './components/compras/ComprasScreen';
+import { LotesScreen } from './components/lotes/LotesScreen';
+import { FinanceiroScreen } from './components/financeiro/FinanceiroScreen';
 import { ConfiguracoesScreen } from './components/configuracoes/ConfiguracoesScreen';
+import { AuthScreen } from './components/auth/AuthScreen';
 import { ConfiguracaoLoja, Venda } from './types';
 import { CONFIG_PADRAO, getConfiguracoesLoja } from './lib/storage';
-import { isSupabaseConfigured } from './lib/supabase/client';
+import {
+  getOperatorDisplayName,
+  getSupabase,
+  isSupabaseConfigured,
+  signOutSupabase,
+} from './lib/supabase/client';
 import { AlertCircle, ArrowRight } from 'lucide-react';
 
 export default function App() {
   const [currentTab, setCurrentTab] = useState<string>('pdv');
   const [configLoja, setConfigLoja] = useState<ConfiguracaoLoja>(CONFIG_PADRAO);
   const [selectedVendaToView, setSelectedVendaToView] = useState<Venda | null>(null);
-  const [showSupabaseBanner, setShowSupabaseBanner] = useState<boolean>(false);
+  const [cartCount, setCartCount] = useState<number>(0);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
 
-  useEffect(() => {
-    // Carregar configurações da loja
-    getConfiguracoesLoja().then((cfg) => {
-      setConfigLoja(cfg);
-    });
+  // Estado de Conexão e Autenticação Supabase
+  const [supabaseConfigured, setSupabaseConfigured] = useState<boolean>(() =>
+    isSupabaseConfigured()
+  );
+  const [session, setSession] = useState<Session | null>(null);
+  const [authChecking, setAuthChecking] = useState<boolean>(() => isSupabaseConfigured());
+  const [showLocalBanner, setShowLocalBanner] = useState<boolean>(() => !isSupabaseConfigured());
 
-    // Verificar se Supabase já está configurado
-    const hasSupabase = isSupabaseConfigured();
-    if (!hasSupabase) {
-      setShowSupabaseBanner(true);
+  const syncAuthAndConfig = useCallback(async () => {
+    const configured = isSupabaseConfigured();
+    setSupabaseConfigured(configured);
+    setShowLocalBanner(!configured);
+
+    if (!configured) {
+      setSession(null);
+      setAuthChecking(false);
+      const localCfg = await getConfiguracoesLoja();
+      setConfigLoja(localCfg);
+      return;
+    }
+
+    const client = getSupabase();
+    if (!client) {
+      setSession(null);
+      setAuthChecking(false);
+      return;
+    }
+
+    setAuthChecking(true);
+    try {
+      const { data } = await client.auth.getSession();
+      setSession(data.session ?? null);
+      if (data.session) {
+        const cfg = await getConfiguracoesLoja();
+        setConfigLoja(cfg);
+      }
+    } finally {
+      setAuthChecking(false);
     }
   }, []);
+
+  useEffect(() => {
+    syncAuthAndConfig();
+  }, [syncAuthAndConfig]);
+
+  useEffect(() => {
+    if (!supabaseConfigured) return;
+    const client = getSupabase();
+    if (!client) return;
+
+    const { data: subscription } = client.auth.onAuthStateChange(
+      async (_event, nextSession) => {
+        setSession(nextSession ?? null);
+        if (nextSession) {
+          const cfg = await getConfiguracoesLoja();
+          setConfigLoja(cfg);
+        }
+      }
+    );
+
+    return () => {
+      subscription.subscription.unsubscribe();
+    };
+  }, [supabaseConfigured]);
 
   // Atalhos de navegação globais do sistema
   useEffect(() => {
     const handleGlobalKey = (e: KeyboardEvent) => {
-      // Evitar conflito se estiver digitando em input
       const activeTag = (document.activeElement?.tagName || '').toLowerCase();
       const isInput = activeTag === 'input' || activeTag === 'textarea' || activeTag === 'select';
 
@@ -64,13 +126,52 @@ export default function App() {
     setCurrentTab('vendas');
   };
 
+  const handleLogout = async () => {
+    await signOutSupabase();
+    setSession(null);
+    setCartCount(0);
+  };
+
+  if (authChecking) {
+    return (
+      <div className="h-screen w-screen bg-slate-950 text-slate-300 flex flex-col items-center justify-center gap-3">
+        <div className="w-8 h-8 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
+        <p className="text-xs font-medium text-slate-400">
+          Verificando autenticação no Supabase...
+        </p>
+      </div>
+    );
+  }
+
+  // Quando Supabase está configurado e RLS exige autenticação, exibe a tela de login antes de liberar os módulos
+  if (supabaseConfigured && !session) {
+    return (
+      <AuthScreen
+        onAuthSuccess={syncAuthAndConfig}
+        onSupabaseConfigChanged={syncAuthAndConfig}
+      />
+    );
+  }
+
+  const isAuthenticated = Boolean(supabaseConfigured && session);
+  const operadorNome = isAuthenticated
+    ? getOperatorDisplayName(session?.user)
+    : 'Caixa 01';
+  const operadorEmail = session?.user?.email;
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-slate-950 text-slate-100 font-sans antialiased">
       {/* Menu Lateral de Navegação (Sidebar) */}
       <Sidebar
         currentTab={currentTab}
         onSelectTab={setCurrentTab}
-        cartCount={0}
+        cartCount={cartCount}
+        operadorNome={operadorNome}
+        operadorEmail={operadorEmail}
+        isAuthenticated={isAuthenticated}
+        onLogout={handleLogout}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
       />
 
       {/* Conteúdo Principal */}
@@ -80,16 +181,20 @@ export default function App() {
           currentTab={currentTab}
           onNavigateToConfig={() => setCurrentTab('configuracoes')}
           onOpenPDV={() => setCurrentTab('pdv')}
-          cartCount={0}
+          onToggleMobileMenu={() => setMobileMenuOpen((prev) => !prev)}
+          cartCount={cartCount}
+          supabaseConfigured={supabaseConfigured}
+          isAuthenticated={isAuthenticated}
+          operadorNome={operadorNome}
         />
 
-        {/* Banner Informativo de Conexão Supabase */}
-        {showSupabaseBanner && currentTab !== 'configuracoes' && (
+        {/* Banner Informativo quando operando em Modo Local */}
+        {showLocalBanner && currentTab !== 'configuracoes' && (
           <div className="px-6 py-2.5 bg-slate-900 border-b border-slate-800 flex items-center justify-between text-xs text-slate-300 shrink-0">
             <div className="flex items-center gap-2">
               <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
               <span>
-                <strong>Mercadinho Paranaguá em Modo Local:</strong> Conecte sua URL e chave do Supabase no menu Configurações para habilitar persistência transacional em nuvem.
+                <strong>Mercadinho Paranaguá em Modo Local:</strong> Conecte seu projeto Supabase em Configurações para usar o banco PostgreSQL autenticado com RLS.
               </span>
             </div>
             <div className="flex items-center gap-3">
@@ -101,7 +206,7 @@ export default function App() {
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
               <button
-                onClick={() => setShowSupabaseBanner(false)}
+                onClick={() => setShowLocalBanner(false)}
                 className="text-slate-500 hover:text-slate-300 text-[11px]"
               >
                 Ocultar
@@ -115,6 +220,8 @@ export default function App() {
           {currentTab === 'pdv' && (
             <PDVScreen
               configLoja={configLoja}
+              operadorNome={operadorNome}
+              onCartCountChange={setCartCount}
               onVendaConcluida={() => {}}
             />
           )}
@@ -140,10 +247,19 @@ export default function App() {
             />
           )}
 
+          {currentTab === 'compras' && <ComprasScreen operadorNome={operadorNome} />}
+
+          {currentTab === 'lotes' && <LotesScreen />}
+
+          {currentTab === 'financeiro' && <FinanceiroScreen operadorNome={operadorNome} />}
+
           {currentTab === 'configuracoes' && (
             <ConfiguracoesScreen
               configLoja={configLoja}
               onUpdateConfig={(newCfg) => setConfigLoja(newCfg)}
+              onSupabaseConfigChanged={syncAuthAndConfig}
+              isAuthenticated={isAuthenticated}
+              operadorEmail={operadorEmail}
             />
           )}
         </main>

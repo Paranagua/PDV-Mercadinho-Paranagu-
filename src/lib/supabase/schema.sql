@@ -1,6 +1,7 @@
 -- ==============================================================================
 -- MERCADINHO PARANAGUÁ - ESQUEMA DE BANCO DE DADOS POSTGRESQL (SUPABASE)
 -- Sistema de Gestão Comercial e Frente de Caixa (PDV)
+-- Versão Endurecida: RLS restrita a usuários autenticados e funções protegidas
 -- ==============================================================================
 
 -- 1. Habilitar extensão para geração de UUID
@@ -23,7 +24,6 @@ CREATE TABLE IF NOT EXISTS public.configuracoes_loja (
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- Inserir configuração padrão inicial se não existir
 INSERT INTO public.configuracoes_loja (nome_fantasia, razao_social, cnpj, telefone, endereco, cidade_uf, mensagem_cupom)
 SELECT 'Mercadinho Paranaguá', 'Mercadinho Paranaguá Comércio de Alimentos LTDA', '12.345.678/0001-90', '(41) 3422-0000', 'Rua Paranaguá, 1200 - Centro', 'Paranaguá - PR', 'Obrigado pela preferência! Volte sempre ao Mercadinho Paranaguá.'
 WHERE NOT EXISTS (SELECT 1 FROM public.configuracoes_loja LIMIT 1);
@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS public.vendas (
     desconto NUMERIC(10,2) NOT NULL DEFAULT 0.00 CHECK (desconto >= 0),
     total_liquido NUMERIC(10,2) NOT NULL DEFAULT 0.00 CHECK (total_liquido >= 0),
     status VARCHAR(20) NOT NULL DEFAULT 'CONCLUIDA' CHECK (status IN ('CONCLUIDA', 'CANCELADA')),
-    operador_id UUID,
+    operador_id UUID DEFAULT auth.uid(),
     operador_nome VARCHAR(100) NOT NULL DEFAULT 'Caixa 01',
     observacoes TEXT,
     created_at TIMESTAMPTZ DEFAULT NOW()
@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS public.vendas (
 CREATE INDEX IF NOT EXISTS idx_vendas_data ON public.vendas(data_venda DESC);
 CREATE INDEX IF NOT EXISTS idx_vendas_status ON public.vendas(status);
 CREATE INDEX IF NOT EXISTS idx_vendas_numero ON public.vendas(numero_venda);
+CREATE INDEX IF NOT EXISTS idx_vendas_operador_id ON public.vendas(operador_id);
 
 -- ------------------------------------------------------------------------------
 -- 5. Tabela: itens_venda
@@ -126,8 +127,6 @@ CREATE INDEX IF NOT EXISTS idx_mov_estoque_data ON public.movimentacoes_estoque(
 
 -- ------------------------------------------------------------------------------
 -- 8. FUNÇÃO TRANSACIONAL SEGURA: finalizar_venda_transacional
--- Executa a criação da venda, seus itens, pagamentos e a baixa consistente de estoque
--- de forma atômica (tudo ou nada)
 -- ------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.finalizar_venda_transacional(
     p_venda JSONB,
@@ -137,6 +136,7 @@ CREATE OR REPLACE FUNCTION public.finalizar_venda_transacional(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public, pg_temp
 AS $$
 DECLARE
     v_venda_id UUID;
@@ -153,12 +153,16 @@ DECLARE
     v_novo_estoque NUMERIC(10,3);
     v_resultado JSONB;
 BEGIN
-    -- 1. Inserir a venda
+    IF auth.uid() IS NULL THEN
+        RAISE EXCEPTION 'Acesso negado: autenticação obrigatória para registrar vendas.';
+    END IF;
+
     INSERT INTO public.vendas (
         total_bruto,
         desconto,
         total_liquido,
         status,
+        operador_id,
         operador_nome,
         observacoes,
         data_venda
@@ -167,13 +171,13 @@ BEGIN
         COALESCE((p_venda->>'desconto')::NUMERIC, 0.00),
         (p_venda->>'total_liquido')::NUMERIC,
         'CONCLUIDA',
+        auth.uid(),
         COALESCE(p_venda->>'operador_nome', 'Caixa 01'),
         p_venda->>'observacoes',
         NOW()
     )
     RETURNING id, numero_venda INTO v_venda_id, v_numero_venda;
 
-    -- 2. Processar itens da venda e atualizar estoque
     FOR v_item IN SELECT * FROM jsonb_array_elements(p_itens)
     LOOP
         v_produto_id := (v_item->>'produto_id')::UUID;
@@ -183,7 +187,6 @@ BEGIN
         v_cod_barras := v_item->>'codigo_barras';
         v_nome_prod := v_item->>'nome_produto';
 
-        -- Obter estoque atual com LOCK (FOR UPDATE) para evitar race conditions
         SELECT estoque_atual INTO v_estoque_atual
         FROM public.produtos
         WHERE id = v_produto_id
@@ -195,13 +198,11 @@ BEGIN
 
         v_novo_estoque := v_estoque_atual - v_qtd;
 
-        -- Atualizar produto
         UPDATE public.produtos
         SET estoque_atual = v_novo_estoque,
             updated_at = NOW()
         WHERE id = v_produto_id;
 
-        -- Registrar item da venda
         INSERT INTO public.itens_venda (
             venda_id,
             produto_id,
@@ -220,7 +221,6 @@ BEGIN
             v_subtotal
         );
 
-        -- Registrar movimentação de estoque
         INSERT INTO public.movimentacoes_estoque (
             produto_id,
             tipo,
@@ -240,7 +240,6 @@ BEGIN
         );
     END LOOP;
 
-    -- 3. Processar pagamentos
     FOR v_pagamento IN SELECT * FROM jsonb_array_elements(p_pagamentos)
     LOOP
         INSERT INTO public.pagamentos_venda (
@@ -256,7 +255,6 @@ BEGIN
         );
     END LOOP;
 
-    -- 4. Montar retorno
     v_resultado := jsonb_build_object(
         'success', true,
         'venda_id', v_venda_id,
@@ -278,6 +276,7 @@ CREATE OR REPLACE FUNCTION public.cancelar_venda_transacional(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public, pg_temp
 AS $$
 DECLARE
     v_venda RECORD;
@@ -285,6 +284,10 @@ DECLARE
     v_estoque_atual NUMERIC(10,3);
     v_novo_estoque NUMERIC(10,3);
 BEGIN
+    IF auth.uid() IS NULL THEN
+        RAISE EXCEPTION 'Acesso negado: autenticação obrigatória para cancelar vendas.';
+    END IF;
+
     SELECT * INTO v_venda FROM public.vendas WHERE id = p_venda_id FOR UPDATE;
 
     IF NOT FOUND THEN
@@ -295,13 +298,11 @@ BEGIN
         RAISE EXCEPTION 'Esta venda já está cancelada.';
     END IF;
 
-    -- Marcar como cancelada
     UPDATE public.vendas
     SET status = 'CANCELADA',
         observacoes = COALESCE(observacoes, '') || ' [CANCELADA: ' || p_motivo || ']'
     WHERE id = p_venda_id;
 
-    -- Estornar estoque dos itens
     FOR v_item IN SELECT * FROM public.itens_venda WHERE venda_id = p_venda_id
     LOOP
         SELECT estoque_atual INTO v_estoque_atual
@@ -342,8 +343,28 @@ END;
 $$;
 
 -- ------------------------------------------------------------------------------
--- 10. SEGURANÇA: ROW LEVEL SECURITY (RLS)
+-- 10. PERMISSÕES E ROW LEVEL SECURITY (RLS) RESTRITAS A AUTHENTICATED
 -- ------------------------------------------------------------------------------
+REVOKE ALL ON public.configuracoes_loja FROM PUBLIC, anon;
+REVOKE ALL ON public.produtos FROM PUBLIC, anon;
+REVOKE ALL ON public.vendas FROM PUBLIC, anon;
+REVOKE ALL ON public.itens_venda FROM PUBLIC, anon;
+REVOKE ALL ON public.pagamentos_venda FROM PUBLIC, anon;
+REVOKE ALL ON public.movimentacoes_estoque FROM PUBLIC, anon;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.configuracoes_loja TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.produtos TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.vendas TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.itens_venda TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.pagamentos_venda TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.movimentacoes_estoque TO authenticated;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated;
+
+REVOKE ALL ON FUNCTION public.finalizar_venda_transacional(JSONB, JSONB, JSONB) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.cancelar_venda_transacional(UUID, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.finalizar_venda_transacional(JSONB, JSONB, JSONB) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.cancelar_venda_transacional(UUID, TEXT) TO authenticated;
+
 ALTER TABLE public.configuracoes_loja ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.produtos ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.vendas ENABLE ROW LEVEL SECURITY;
@@ -351,56 +372,38 @@ ALTER TABLE public.itens_venda ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pagamentos_venda ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.movimentacoes_estoque ENABLE ROW LEVEL SECURITY;
 
--- Políticas de acesso (Permitir leitura e escrita para o app comercial)
-CREATE POLICY "Permitir leitura pública/autenticada nas configurações"
-    ON public.configuracoes_loja FOR SELECT USING (true);
-CREATE POLICY "Permitir alteração nas configurações"
-    ON public.configuracoes_loja FOR ALL USING (true);
+DROP POLICY IF EXISTS "Permitir leitura pública/autenticada nas configurações" ON public.configuracoes_loja;
+DROP POLICY IF EXISTS "Permitir alteração nas configurações" ON public.configuracoes_loja;
+DROP POLICY IF EXISTS "Authenticated access to configuracoes_loja" ON public.configuracoes_loja;
+CREATE POLICY "Authenticated access to configuracoes_loja"
+    ON public.configuracoes_loja FOR ALL TO authenticated USING (true) WITH CHECK (true);
 
-CREATE POLICY "Permitir leitura nos produtos"
-    ON public.produtos FOR SELECT USING (true);
-CREATE POLICY "Permitir inserção e edição de produtos"
-    ON public.produtos FOR ALL USING (true);
+DROP POLICY IF EXISTS "Permitir leitura nos produtos" ON public.produtos;
+DROP POLICY IF EXISTS "Permitir inserção e edição de produtos" ON public.produtos;
+DROP POLICY IF EXISTS "Authenticated access to produtos" ON public.produtos;
+CREATE POLICY "Authenticated access to produtos"
+    ON public.produtos FOR ALL TO authenticated USING (true) WITH CHECK (true);
 
-CREATE POLICY "Permitir leitura nas vendas"
-    ON public.vendas FOR SELECT USING (true);
-CREATE POLICY "Permitir gravação de vendas"
-    ON public.vendas FOR ALL USING (true);
+DROP POLICY IF EXISTS "Permitir leitura nas vendas" ON public.vendas;
+DROP POLICY IF EXISTS "Permitir gravação de vendas" ON public.vendas;
+DROP POLICY IF EXISTS "Authenticated access to vendas" ON public.vendas;
+CREATE POLICY "Authenticated access to vendas"
+    ON public.vendas FOR ALL TO authenticated USING (true) WITH CHECK (true);
 
-CREATE POLICY "Permitir leitura nos itens de venda"
-    ON public.itens_venda FOR SELECT USING (true);
-CREATE POLICY "Permitir gravação de itens de venda"
-    ON public.itens_venda FOR ALL USING (true);
+DROP POLICY IF EXISTS "Permitir leitura nos itens de venda" ON public.itens_venda;
+DROP POLICY IF EXISTS "Permitir gravação de itens de venda" ON public.itens_venda;
+DROP POLICY IF EXISTS "Authenticated access to itens_venda" ON public.itens_venda;
+CREATE POLICY "Authenticated access to itens_venda"
+    ON public.itens_venda FOR ALL TO authenticated USING (true) WITH CHECK (true);
 
-CREATE POLICY "Permitir leitura nos pagamentos"
-    ON public.pagamentos_venda FOR SELECT USING (true);
-CREATE POLICY "Permitir gravação de pagamentos"
-    ON public.pagamentos_venda FOR ALL USING (true);
+DROP POLICY IF EXISTS "Permitir leitura nos pagamentos" ON public.pagamentos_venda;
+DROP POLICY IF EXISTS "Permitir gravação de pagamentos" ON public.pagamentos_venda;
+DROP POLICY IF EXISTS "Authenticated access to pagamentos_venda" ON public.pagamentos_venda;
+CREATE POLICY "Authenticated access to pagamentos_venda"
+    ON public.pagamentos_venda FOR ALL TO authenticated USING (true) WITH CHECK (true);
 
-CREATE POLICY "Permitir leitura nas movimentações"
-    ON public.movimentacoes_estoque FOR SELECT USING (true);
-CREATE POLICY "Permitir gravação de movimentações"
-    ON public.movimentacoes_estoque FOR ALL USING (true);
-
--- ------------------------------------------------------------------------------
--- 11. DADOS INICIAIS DE EXEMPLO PARA O MERCADINHO PARANAGUÁ
--- (Produtos típicos de mercadinho de bairro brasileiro com códigos EAN reais)
--- ------------------------------------------------------------------------------
-INSERT INTO public.produtos (codigo_interno, codigo_barras, nome, categoria, preco_custo, preco_venda, estoque_atual, estoque_minimo, unidade)
-VALUES
-    ('MER-001', '7891000100103', 'Arroz Tio João Branco Tipo 1 5kg', 'Mercearia', 22.50, 28.90, 45, 10, 'UN'),
-    ('MER-002', '7896006711124', 'Feijão Carioca Camil Tipo 1 1kg', 'Mercearia', 6.20, 8.50, 60, 15, 'UN'),
-    ('MER-003', '7891025114147', 'Óleo de Soja Liza Pet 900ml', 'Mercearia', 4.80, 6.90, 38, 12, 'UN'),
-    ('MER-004', '7896005800119', 'Café Tradicional Pilão Almofada 500g', 'Mercearia', 14.50, 19.80, 28, 8, 'UN'),
-    ('MER-005', '7898215150015', 'Açúcar Refinado União 1kg', 'Mercearia', 3.40, 4.90, 50, 15, 'UN'),
-    ('MER-006', '7896006745129', 'Macarrão Espaguete Dona Benta 500g', 'Mercearia', 2.80, 4.20, 40, 10, 'UN'),
-    ('BEB-001', '7894900010015', 'Refrigerante Coca-Cola Pet 2L', 'Bebidas', 7.50, 10.90, 32, 10, 'UN'),
-    ('BEB-002', '7891991000857', 'Cerveja Brahma Chopp Lata 350ml', 'Bebidas', 2.80, 3.99, 120, 24, 'UN'),
-    ('LAT-001', '7898215151128', 'Leite Integral Piracanjuba Tetra Pak 1L', 'Laticínios', 4.10, 5.75, 75, 20, 'UN'),
-    ('LAT-002', '7896051111016', 'Manteiga com Sal Batavo Pote 200g', 'Laticínios', 8.20, 11.50, 18, 5, 'UN'),
-    ('PAD-001', '7891000244418', 'Pão de Forma Tradicional Wickbold 500g', 'Padaria', 6.90, 9.90, 14, 6, 'UN'),
-    ('LIM-001', '7896098900253', 'Detergente Líquido Neutro Ypê 500ml', 'Limpeza', 1.80, 2.70, 80, 20, 'UN'),
-    ('LIM-002', '7891037000100', 'Sabão em Pó Omo Lavagem Perfeita 800g', 'Limpeza', 11.20, 15.90, 22, 6, 'UN'),
-    ('HIG-001', '7891055310014', 'Creme Dental Colgate Total 12 90g', 'Higiene', 4.50, 6.99, 35, 10, 'UN'),
-    ('HIG-002', '7896000700018', 'Sabonete em Barra Dove Original 90g', 'Higiene', 3.20, 4.80, 48, 12, 'UN')
-ON CONFLICT (codigo_barras) DO NOTHING;
+DROP POLICY IF EXISTS "Permitir leitura nas movimentações" ON public.movimentacoes_estoque;
+DROP POLICY IF EXISTS "Permitir gravação de movimentações" ON public.movimentacoes_estoque;
+DROP POLICY IF EXISTS "Authenticated access to movimentacoes_estoque" ON public.movimentacoes_estoque;
+CREATE POLICY "Authenticated access to movimentacoes_estoque"
+    ON public.movimentacoes_estoque FOR ALL TO authenticated USING (true) WITH CHECK (true);

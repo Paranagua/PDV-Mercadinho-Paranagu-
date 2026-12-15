@@ -16,6 +16,7 @@ import { ConfiguracaoLoja, Venda } from '../../types';
 import { cancelarVenda, getVendas } from '../../lib/storage';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import { ReceiptModal } from '../pdv/ReceiptModal';
+import { ConfirmDialog } from '../common/ConfirmDialog';
 
 interface VendasScreenProps {
   configLoja: ConfiguracaoLoja;
@@ -36,8 +37,13 @@ export const VendasScreen: React.FC<VendasScreenProps> = ({
 
   // Modal de Detalhes da Venda
   const [viewingVenda, setViewingVenda] = useState<Venda | null>(null);
+  const [cancelingVendaTarget, setCancelingVendaTarget] = useState<Venda | null>(null);
   const [isReceiptOpen, setIsReceiptOpen] = useState<boolean>(false);
   const [isCanceling, setIsCanceling] = useState<boolean>(false);
+  const [bannerFeedback, setBannerFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     loadVendas();
@@ -55,42 +61,61 @@ export const VendasScreen: React.FC<VendasScreenProps> = ({
     try {
       const res = await getVendas();
       setVendas(res.vendas);
-    } catch (err) {
-      console.error('Erro ao carregar vendas:', err);
+      if (res.error) {
+        setBannerFeedback({ type: 'error', text: res.error });
+      }
+    } catch (err: any) {
+      setBannerFeedback({
+        type: 'error',
+        text: err?.message || 'Erro ao carregar histórico de vendas.',
+      });
     } finally {
       setLoading(false);
     }
   };
 
-  const handleCancelarVenda = async (venda: Venda) => {
+  const handleCancelarVenda = (venda: Venda) => {
     if (venda.status === 'CANCELADA') {
-      alert('Esta venda já está cancelada.');
+      setBannerFeedback({ type: 'error', text: 'Esta venda já está cancelada.' });
       return;
     }
+    setCancelingVendaTarget(venda);
+  };
 
-    const motivo = window.prompt(
-      `Confirma o cancelamento da Venda #${String(venda.numero_venda).padStart(5, '0')}?\n` +
-      `Os itens serão automaticamente estornados no estoque.\n` +
-      `Informe o motivo:`,
-      'Devolução solicitada pelo cliente'
-    );
-
-    if (motivo !== null) {
-      setIsCanceling(true);
-      try {
-        const res = await cancelarVenda(venda.id, motivo);
-        if (res.success) {
-          alert('Venda cancelada com sucesso e estoque estornado!');
-          setViewingVenda(null);
-          loadVendas();
-        } else {
-          alert(res.error || 'Erro ao cancelar venda.');
-        }
-      } catch (err: any) {
-        alert(err?.message || 'Falha ao cancelar venda.');
-      } finally {
-        setIsCanceling(false);
+  const confirmCancelarVenda = async (motivo?: string) => {
+    if (!cancelingVendaTarget) return;
+    setIsCanceling(true);
+    try {
+      const res = await cancelarVenda(
+        cancelingVendaTarget.id,
+        (motivo || '').trim() || 'Devolução solicitada pelo cliente'
+      );
+      if (res.success) {
+        setBannerFeedback({
+          type: 'success',
+          text: `Venda #${String(cancelingVendaTarget.numero_venda).padStart(
+            5,
+            '0'
+          )} cancelada com sucesso e estoque estornado.`,
+        });
+        setCancelingVendaTarget(null);
+        setViewingVenda(null);
+        await loadVendas();
+      } else {
+        setBannerFeedback({
+          type: 'error',
+          text: res.error || 'Erro ao cancelar venda.',
+        });
+        setCancelingVendaTarget(null);
       }
+    } catch (err: any) {
+      setBannerFeedback({
+        type: 'error',
+        text: err?.message || 'Falha ao cancelar venda.',
+      });
+      setCancelingVendaTarget(null);
+    } finally {
+      setIsCanceling(false);
     }
   };
 
@@ -172,6 +197,25 @@ export const VendasScreen: React.FC<VendasScreenProps> = ({
           <span>Atualizar Vendas</span>
         </button>
       </div>
+
+      {bannerFeedback && (
+        <div
+          className={`p-3.5 rounded-xl text-xs flex items-center justify-between border ${
+            bannerFeedback.type === 'success'
+              ? 'bg-emerald-950/80 border-emerald-800 text-emerald-200'
+              : 'bg-rose-950/80 border-rose-800 text-rose-200'
+          }`}
+        >
+          <span>{bannerFeedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setBannerFeedback(null)}
+            className="p-1 hover:text-white"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Indicadores do Período Filtrado */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -526,6 +570,20 @@ export const VendasScreen: React.FC<VendasScreenProps> = ({
         venda={viewingVenda}
         configLoja={configLoja}
         onNovaVenda={() => setIsReceiptOpen(false)}
+      />
+
+      <ConfirmDialog
+        isOpen={Boolean(cancelingVendaTarget)}
+        title={`Cancelar Venda #${String(cancelingVendaTarget?.numero_venda || 0).padStart(5, '0')}`}
+        description="Todos os itens desta venda serão automaticamente estornados para o estoque."
+        variant="danger"
+        withInput
+        inputLabel="Motivo do cancelamento:"
+        defaultInputValue="Devolução solicitada pelo cliente"
+        confirmLabel="Confirmar Cancelamento"
+        isLoading={isCanceling}
+        onConfirm={confirmCancelarVenda}
+        onCancel={() => setCancelingVendaTarget(null)}
       />
     </div>
   );

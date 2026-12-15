@@ -28,14 +28,19 @@ import { formatCurrency, formatQuantity, playBeep } from '../../utils/formatters
 import { ProductSearchModal } from './ProductSearchModal';
 import { PaymentModal } from './PaymentModal';
 import { ReceiptModal } from './ReceiptModal';
+import { ConfirmDialog } from '../common/ConfirmDialog';
 
 interface PDVScreenProps {
   configLoja: ConfiguracaoLoja;
+  operadorNome?: string;
+  onCartCountChange?: (count: number) => void;
   onVendaConcluida?: () => void;
 }
 
 export const PDVScreen: React.FC<PDVScreenProps> = ({
   configLoja,
+  operadorNome = 'Caixa 01',
+  onCartCountChange,
   onVendaConcluida,
 }) => {
   const [cart, setCart] = useState<ItemCarrinhoPDV[]>([]);
@@ -48,10 +53,13 @@ export const PDVScreen: React.FC<PDVScreenProps> = ({
   const [isReceiptOpen, setIsReceiptOpen] = useState<boolean>(false);
   const [completedVenda, setCompletedVenda] = useState<Venda | null>(null);
   const [isProcessingSale, setIsProcessingSale] = useState<boolean>(false);
+  const [isMultiplierOpen, setIsMultiplierOpen] = useState<boolean>(false);
+  const [isConfirmClearOpen, setIsConfirmClearOpen] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [successMessage, setSuccessMessage] = useState<string>('');
 
   const barcodeInputRef = useRef<HTMLInputElement>(null);
+  const saleLockRef = useRef<boolean>(false);
 
   // Carregar produtos disponíveis para busca rápida
   useEffect(() => {
@@ -59,36 +67,44 @@ export const PDVScreen: React.FC<PDVScreenProps> = ({
   }, []);
 
   const loadProdutos = async () => {
-    const { produtos } = await getProdutos();
+    const { produtos, error } = await getProdutos();
+    if (error) {
+      setErrorMessage(error);
+    }
     setProdutos(produtos);
   };
 
+  useEffect(() => {
+    if (onCartCountChange) {
+      onCartCountChange(cart.length);
+    }
+  }, [cart.length, onCartCountChange]);
+
   // Manter foco no leitor de código de barras
   useEffect(() => {
-    if (!isSearchOpen && !isPaymentOpen && !isReceiptOpen) {
+    if (
+      !isSearchOpen &&
+      !isPaymentOpen &&
+      !isReceiptOpen &&
+      !isMultiplierOpen &&
+      !isConfirmClearOpen
+    ) {
       barcodeInputRef.current?.focus();
     }
-  }, [isSearchOpen, isPaymentOpen, isReceiptOpen, cart]);
+  }, [isSearchOpen, isPaymentOpen, isReceiptOpen, isMultiplierOpen, isConfirmClearOpen, cart]);
 
   // Teclas de atalho globais do PDV
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       // Ignorar se outro modal estiver aberto
-      if (isPaymentOpen || isReceiptOpen) return;
+      if (isPaymentOpen || isReceiptOpen || isMultiplierOpen || isConfirmClearOpen) return;
 
       if (e.key === 'F2') {
         e.preventDefault();
         setIsSearchOpen(true);
       } else if (e.key === 'F4') {
         e.preventDefault();
-        // F4 altera multiplicador de quantidade
-        const input = window.prompt('Informe a quantidade para os próximos itens:', String(multiplier));
-        if (input) {
-          const val = parseFloat(input.replace(',', '.'));
-          if (!isNaN(val) && val > 0) {
-            setMultiplier(val);
-          }
-        }
+        setIsMultiplierOpen(true);
       } else if (e.key === 'F7') {
         e.preventDefault();
         handleClearCart();
@@ -104,7 +120,7 @@ export const PDVScreen: React.FC<PDVScreenProps> = ({
 
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [cart, isPaymentOpen, isReceiptOpen, multiplier]);
+  }, [cart, isPaymentOpen, isReceiptOpen, isMultiplierOpen, isConfirmClearOpen]);
 
   // Adicionar produto ao carrinho
   const addProdutoToCart = (produto: Produto, qtyToAdd: number = 1) => {
@@ -230,18 +246,21 @@ export const PDVScreen: React.FC<PDVScreenProps> = ({
   // Limpar carrinho
   const handleClearCart = () => {
     if (cart.length === 0) return;
-    if (window.confirm('Deseja cancelar o cupom atual e limpar todos os itens?')) {
-      setCart([]);
-      setLastScannedItem(null);
-      setMultiplier(1);
-      setErrorMessage('');
-      setSuccessMessage('Cupom cancelado.');
-      setTimeout(() => setSuccessMessage(''), 2000);
-      barcodeInputRef.current?.focus();
-    }
+    setIsConfirmClearOpen(true);
   };
 
-  // Finalização da venda no backend Supabase / Storage
+  const confirmClearCart = () => {
+    setCart([]);
+    setLastScannedItem(null);
+    setMultiplier(1);
+    setErrorMessage('');
+    setSuccessMessage('Cupom cancelado.');
+    setTimeout(() => setSuccessMessage(''), 2000);
+    setIsConfirmClearOpen(false);
+    barcodeInputRef.current?.focus();
+  };
+
+  // Finalização da venda no backend Supabase / Storage (com trava contra duplo envio)
   const handleConfirmarVenda = async (dadosPagamento: {
     formaPagamento: FormaPagamento;
     valorRecebido: number;
@@ -249,6 +268,8 @@ export const PDVScreen: React.FC<PDVScreenProps> = ({
     desconto: number;
     observacoes?: string;
   }) => {
+    if (saleLockRef.current || cart.length === 0) return;
+    saleLockRef.current = true;
     setIsProcessingSale(true);
     setErrorMessage('');
 
@@ -259,7 +280,7 @@ export const PDVScreen: React.FC<PDVScreenProps> = ({
         valorRecebido: dadosPagamento.valorRecebido,
         troco: dadosPagamento.troco,
         desconto: dadosPagamento.desconto,
-        operadorNome: 'Caixa 01',
+        operadorNome,
         observacoes: dadosPagamento.observacoes,
       });
 
@@ -271,7 +292,7 @@ export const PDVScreen: React.FC<PDVScreenProps> = ({
         setCart([]);
         setLastScannedItem(null);
         setMultiplier(1);
-        loadProdutos(); // recarregar estoque
+        loadProdutos();
         if (onVendaConcluida) onVendaConcluida();
       } else {
         throw new Error(res.error || 'Não foi possível finalizar a venda.');
@@ -281,6 +302,7 @@ export const PDVScreen: React.FC<PDVScreenProps> = ({
       setErrorMessage(`Erro ao processar venda: ${err?.message || 'Falha de comunicação'}`);
       throw err;
     } finally {
+      saleLockRef.current = false;
       setIsProcessingSale(false);
     }
   };
@@ -300,9 +322,9 @@ export const PDVScreen: React.FC<PDVScreenProps> = ({
   const totalItens = cart.reduce((acc, item) => acc + item.quantidade, 0);
 
   return (
-    <div className="flex-1 flex flex-col h-[calc(100vh-4rem)] overflow-hidden bg-slate-950">
+    <div className="flex-1 flex flex-col min-h-0 lg:h-[calc(100vh-4rem)] overflow-y-auto lg:overflow-hidden bg-slate-950">
       {/* 1. Barra de Ações Rápidas de Terminal PDV */}
-      <div className="px-6 py-3 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
+      <div className="px-4 sm:px-6 py-3 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-2">
           <div className="w-2.5 h-2.5 rounded-full bg-emerald-500"></div>
           <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">
@@ -310,12 +332,12 @@ export const PDVScreen: React.FC<PDVScreenProps> = ({
           </span>
           <span className="text-xs text-slate-500">|</span>
           <span className="text-xs text-slate-400 font-mono">
-            Operador: Caixa 01
+            Operador: {operadorNome}
           </span>
         </div>
 
         {/* Atalhos de Teclado */}
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
           <button
             onClick={() => setIsSearchOpen(true)}
             className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-lg font-medium transition-colors"
@@ -327,10 +349,7 @@ export const PDVScreen: React.FC<PDVScreenProps> = ({
           </button>
 
           <button
-            onClick={() => {
-              const val = window.prompt('Quantidade:', String(multiplier));
-              if (val) setMultiplier(parseFloat(val.replace(',', '.')) || 1);
-            }}
+            onClick={() => setIsMultiplierOpen(true)}
             className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-lg font-medium transition-colors"
           >
             <kbd className="px-1.5 py-0.5 bg-slate-950 rounded text-[10px] font-mono text-emerald-400">
@@ -389,9 +408,9 @@ export const PDVScreen: React.FC<PDVScreenProps> = ({
       )}
 
       {/* 2. Área Central do PDV: Duas Colunas (Tabela do Cupom + Painel de Totais/Leitor) */}
-      <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-0 overflow-hidden">
+      <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-0 lg:overflow-hidden">
         {/* Coluna Esquerda/Centro: Grade de Itens do Cupom Fiscal (7 colunas) */}
-        <div className="lg:col-span-7 flex flex-col border-r border-slate-800/80 overflow-hidden bg-slate-950">
+        <div className="lg:col-span-7 flex flex-col lg:border-r border-b lg:border-b-0 border-slate-800/80 min-h-[280px] lg:min-h-0 lg:overflow-hidden bg-slate-950">
           {/* Cabeçalho da Tabela */}
           <div className="px-6 py-3 bg-slate-900/80 border-b border-slate-800 flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -653,6 +672,35 @@ export const PDVScreen: React.FC<PDVScreenProps> = ({
         venda={completedVenda}
         configLoja={configLoja}
         onNovaVenda={handleNovaVenda}
+      />
+
+      <ConfirmDialog
+        isOpen={isMultiplierOpen}
+        title="Multiplicador de Quantidade [F4]"
+        description="Informe a quantidade a ser aplicada para o próximo produto bipado ou selecionado."
+        withInput
+        inputType="number"
+        inputLabel="Quantidade:"
+        defaultInputValue={String(multiplier)}
+        confirmLabel="Aplicar"
+        onConfirm={(val) => {
+          const parsed = parseFloat((val || '').replace(',', '.'));
+          if (!isNaN(parsed) && parsed > 0) {
+            setMultiplier(parsed);
+          }
+          setIsMultiplierOpen(false);
+        }}
+        onCancel={() => setIsMultiplierOpen(false)}
+      />
+
+      <ConfirmDialog
+        isOpen={isConfirmClearOpen}
+        title="Cancelar Cupom Atual [F7]"
+        description="Tem certeza que deseja limpar todos os itens da venda em andamento?"
+        variant="danger"
+        confirmLabel="Sim, Cancelar Cupom"
+        onConfirm={confirmClearCart}
+        onCancel={() => setIsConfirmClearOpen(false)}
       />
     </div>
   );

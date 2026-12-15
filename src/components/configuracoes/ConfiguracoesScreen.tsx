@@ -25,20 +25,29 @@ import {
   sincronizarCatalogoParaSupabase,
 } from '../../lib/storage';
 import { playBeep } from '../../utils/formatters';
+import schemaSql from '../../lib/supabase/schema.sql?raw';
+import migrationV2Sql from '../../lib/supabase/migration_v2_compras_lotes_financeiro.sql?raw';
+import { ConfirmDialog } from '../common/ConfirmDialog';
 
 interface ConfiguracoesScreenProps {
   configLoja: ConfiguracaoLoja;
   onUpdateConfig: (newConfig: ConfiguracaoLoja) => void;
+  onSupabaseConfigChanged?: () => void;
+  isAuthenticated?: boolean;
+  operadorEmail?: string;
 }
 
 export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
   configLoja,
   onUpdateConfig,
+  onSupabaseConfigChanged,
+  isAuthenticated = false,
+  operadorEmail,
 }) => {
   // Estado das configurações da loja
   const [formData, setFormData] = useState<ConfiguracaoLoja>(configLoja);
   const [isSavingLoja, setIsSavingLoja] = useState<boolean>(false);
-  const [lojaSavedFeedback, setLojaSavedFeedback] = useState<boolean>(false);
+  const [lojaFeedback, setLojaFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Estado da conexão Supabase
   const [supabaseUrl, setSupabaseUrl] = useState<string>('');
@@ -51,36 +60,32 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [syncFeedback, setSyncFeedback] = useState<string>('');
   const [copiedSql, setCopiedSql] = useState<boolean>(false);
-  const [sqlContent, setSqlContent] = useState<string>('');
+  const [isConfirmDisconnectOpen, setIsConfirmDisconnectOpen] = useState<boolean>(false);
+  const [selectedSqlTab, setSelectedSqlTab] = useState<'v2' | 'v1'>('v2');
+  const activeSqlContent = selectedSqlTab === 'v2' ? migrationV2Sql : schemaSql;
 
   useEffect(() => {
     setFormData(configLoja);
     const cfg = getSupabaseConfig();
     setSupabaseUrl(cfg.url);
     setSupabaseKey(cfg.anonKey);
-
-    // Carregar o conteúdo SQL do arquivo schema.sql
-    fetch('/src/lib/supabase/schema.sql')
-      .then((r) => (r.ok ? r.text() : ''))
-      .then((text) => {
-        if (text) setSqlContent(text);
-      })
-      .catch(() => {
-        // Fallback básico se fetch falhar
-        setSqlContent('-- O script completo está salvo em src/lib/supabase/schema.sql');
-      });
   }, [configLoja]);
 
   const handleSalvarLoja = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSavingLoja(true);
+    setLojaFeedback(null);
     try {
-      await salvarConfiguracoesLoja(formData);
-      onUpdateConfig(formData);
-      setLojaSavedFeedback(true);
-      setTimeout(() => setLojaSavedFeedback(false), 3000);
-    } catch (err) {
-      console.error(err);
+      const res = await salvarConfiguracoesLoja(formData);
+      if (res.success) {
+        onUpdateConfig(res.config || formData);
+        setLojaFeedback({ type: 'success', text: 'Dados do estabelecimento salvos com sucesso!' });
+        setTimeout(() => setLojaFeedback(null), 3500);
+      } else {
+        setLojaFeedback({ type: 'error', text: res.error || 'Erro ao salvar configurações.' });
+      }
+    } catch (err: any) {
+      setLojaFeedback({ type: 'error', text: err?.message || 'Erro ao salvar configurações.' });
     } finally {
       setIsSavingLoja(false);
     }
@@ -102,18 +107,29 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
     }
   };
 
-  const handleSalvarSupabase = () => {
+  const handleSalvarSupabase = async () => {
     saveSupabaseConfig(supabaseUrl, supabaseKey);
-    handleTestarConexao();
+    await handleTestarConexao();
+    if (onSupabaseConfigChanged) {
+      onSupabaseConfigChanged();
+    }
   };
 
   const handleDesconectarSupabase = () => {
-    if (window.confirm('Deseja remover as credenciais salvas do Supabase?')) {
-      clearSupabaseConfig();
-      setSupabaseUrl('');
-      setSupabaseKey('');
-      setTestResult(null);
-      alert('Credenciais removidas. O sistema continuará funcionando no modo local.');
+    setIsConfirmDisconnectOpen(true);
+  };
+
+  const confirmDesconectarSupabase = () => {
+    clearSupabaseConfig();
+    setSupabaseUrl('');
+    setSupabaseKey('');
+    setTestResult({
+      success: true,
+      message: 'Credenciais removidas. O sistema está operando no modo local.',
+    });
+    setIsConfirmDisconnectOpen(false);
+    if (onSupabaseConfigChanged) {
+      onSupabaseConfigChanged();
     }
   };
 
@@ -135,19 +151,24 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
   };
 
   const handleCopySql = () => {
-    if (sqlContent) {
-      navigator.clipboard.writeText(sqlContent);
+    if (activeSqlContent) {
+      navigator.clipboard.writeText(activeSqlContent);
       setCopiedSql(true);
       setTimeout(() => setCopiedSql(false), 3000);
     }
   };
 
   const handleDownloadSql = () => {
-    const blob = new Blob([sqlContent], { type: 'text/sql;charset=utf-8;' });
+    const blob = new Blob([activeSqlContent], { type: 'text/sql;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
-    link.setAttribute('download', 'mercadinho_paranagua_schema.sql');
+    link.setAttribute(
+      'download',
+      selectedSqlTab === 'v2'
+        ? 'mercadinho_paranagua_etapa2_compras_lotes_financeiro.sql'
+        : 'mercadinho_paranagua_schema.sql'
+    );
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -191,10 +212,17 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
               }`}
             >
               {supabaseUrl && supabaseKey ? (
-                <>
-                  <CheckCircle className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Configurado</span>
-                </>
+                isAuthenticated ? (
+                  <>
+                    <CheckCircle className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Conectado ({operadorEmail || 'Autenticado'})</span>
+                  </>
+                ) : (
+                  <>
+                    <AlertCircle className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Login Pendente</span>
+                  </>
+                )
               ) : (
                 <>
                   <AlertCircle className="w-3.5 h-3.5 text-amber-400" />
@@ -345,10 +373,37 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
 
           {/* Visualizador de Script SQL */}
           <div className="rounded-lg border border-slate-800 bg-slate-900 overflow-hidden">
-            <div className="p-2.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
-              <span className="text-[11px] font-mono text-slate-400">
-                schema.sql (Tabelas, RLS, Triggers e Stored Procedure Transacional)
-              </span>
+            <div className="p-2.5 bg-slate-950 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedSqlTab('v2');
+                    setCopiedSql(false);
+                  }}
+                  className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors ${
+                    selectedSqlTab === 'v2'
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-900 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Etapa 2: Compras, Lotes e Financeiro
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedSqlTab('v1');
+                    setCopiedSql(false);
+                  }}
+                  className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors ${
+                    selectedSqlTab === 'v1'
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-900 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Etapa 1: Schema Inicial
+                </button>
+              </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -369,7 +424,7 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
               </div>
             </div>
             <pre className="p-3 text-[11px] font-mono text-slate-300 max-h-48 overflow-y-auto overflow-x-auto whitespace-pre leading-relaxed select-all">
-              {sqlContent || '-- Carregando script schema.sql...'}
+              {activeSqlContent || '-- Carregando script SQL...'}
             </pre>
           </div>
         </div>
@@ -510,10 +565,20 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
             </div>
           </div>
 
-          {lojaSavedFeedback && (
-            <div className="p-3 rounded-lg bg-emerald-950/80 border border-emerald-800 text-emerald-300 text-xs flex items-center gap-2">
-              <CheckCircle className="w-4 h-4 shrink-0 text-emerald-400" />
-              <span>Dados do estabelecimento salvos com sucesso!</span>
+          {lojaFeedback && (
+            <div
+              className={`p-3 rounded-lg text-xs flex items-center gap-2 border ${
+                lojaFeedback.type === 'success'
+                  ? 'bg-emerald-950/80 border-emerald-800 text-emerald-300'
+                  : 'bg-rose-950/80 border-rose-800 text-rose-300'
+              }`}
+            >
+              {lojaFeedback.type === 'success' ? (
+                <CheckCircle className="w-4 h-4 shrink-0 text-emerald-400" />
+              ) : (
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+              )}
+              <span>{lojaFeedback.text}</span>
             </div>
           )}
 
@@ -529,6 +594,16 @@ export const ConfiguracoesScreen: React.FC<ConfiguracoesScreenProps> = ({
           </div>
         </form>
       </div>
+
+      <ConfirmDialog
+        isOpen={isConfirmDisconnectOpen}
+        title="Desconectar do Supabase"
+        description="Deseja remover as credenciais salvas do Supabase neste terminal? O sistema voltará para o modo local até que uma nova conexão seja configurada."
+        variant="danger"
+        confirmLabel="Sim, Desconectar"
+        onConfirm={confirmDesconectarSupabase}
+        onCancel={() => setIsConfirmDisconnectOpen(false)}
+      />
     </div>
   );
 };

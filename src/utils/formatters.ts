@@ -15,7 +15,17 @@ export function formatCurrency(value: number | undefined | null): string {
 export function formatDate(dateString: string | Date | undefined | null): string {
   if (!dateString) return '-';
   try {
-    const date = typeof dateString === 'string' ? new Date(dateString) : dateString;
+    let date: Date;
+    if (typeof dateString === 'string') {
+      const pureDate = dateString.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (pureDate) {
+        date = new Date(Number(pureDate[1]), Number(pureDate[2]) - 1, Number(pureDate[3]), 12, 0, 0);
+      } else {
+        date = new Date(dateString);
+      }
+    } else {
+      date = dateString;
+    }
     return new Intl.DateTimeFormat('pt-BR', {
       day: '2-digit',
       month: '2-digit',

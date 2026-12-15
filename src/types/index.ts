@@ -1,8 +1,21 @@
-export type FormaPagamento = 'DINHEIRO' | 'PIX' | 'DEBITO' | 'CREDITO';
+export type FormaPagamento = 'DINHEIRO' | 'PIX' | 'DEBITO' | 'CREDITO' | 'BOLETO' | 'TRANSFERENCIA';
 
 export type StatusVenda = 'CONCLUIDA' | 'CANCELADA';
 
 export type TipoMovimentacao = 'ENTRADA' | 'SAIDA_VENDA' | 'AJUSTE' | 'PERDA';
+
+export type TipoContaFinanceira = 'PAGAR' | 'RECEBER';
+export type StatusContaFinanceira = 'PENDENTE' | 'PAGO' | 'ATRASADO' | 'CANCELADO';
+
+export type TipoMovimentacaoCaixa = 'ENTRADA' | 'SAIDA';
+export type OrigemMovimentacaoCaixa =
+  | 'VENDA_PDV'
+  | 'CONTA_PAGAR'
+  | 'CONTA_RECEBER'
+  | 'COMPRA'
+  | 'SANGRIA'
+  | 'SUPRIMENTO'
+  | 'OUTROS';
 
 export interface Produto {
   id: string;
@@ -18,6 +31,116 @@ export interface Produto {
   ativo: boolean;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface Fornecedor {
+  id: string;
+  razao_social: string;
+  nome_fantasia: string;
+  cnpj: string;
+  inscricao_estadual?: string;
+  telefone?: string;
+  email?: string;
+  endereco?: string;
+  observacoes?: string;
+  ativo: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface LoteProduto {
+  id: string;
+  produto_id: string;
+  nome_produto?: string;
+  codigo_barras?: string;
+  unidade?: string;
+  fornecedor_id?: string | null;
+  nome_fornecedor?: string;
+  numero_lote: string;
+  data_fabricacao?: string | null;
+  data_validade: string;
+  quantidade_inicial: number;
+  quantidade_atual: number;
+  preco_custo_lote: number;
+  compra_id?: string | null;
+  observacoes?: string;
+  created_at?: string;
+}
+
+export interface ItemCompra {
+  id?: string;
+  compra_id?: string;
+  produto_id: string;
+  codigo_fornecedor?: string;
+  codigo_barras: string;
+  nome_produto: string;
+  ncm?: string;
+  unidade: string;
+  quantidade: number;
+  preco_unitario: number;
+  subtotal: number;
+  numero_lote?: string;
+  data_validade?: string;
+}
+
+export interface Compra {
+  id: string;
+  numero_nota: string;
+  serie_nota?: string;
+  chave_nfe?: string;
+  fornecedor_id?: string | null;
+  fornecedor_nome: string;
+  fornecedor_cnpj?: string;
+  data_emissao: string;
+  data_entrada: string;
+  valor_produtos: number;
+  valor_frete: number;
+  valor_desconto: number;
+  valor_total: number;
+  status: 'CONCLUIDA' | 'CANCELADA';
+  operador_id?: string;
+  operador_nome: string;
+  observacoes?: string;
+  itens: ItemCompra[];
+  created_at?: string;
+}
+
+export interface ContaFinanceira {
+  id: string;
+  tipo: TipoContaFinanceira;
+  descricao: string;
+  categoria: string;
+  pessoa_nome: string;
+  fornecedor_id?: string | null;
+  venda_id?: string | null;
+  compra_id?: string | null;
+  numero_documento?: string;
+  data_emissao: string;
+  data_vencimento: string;
+  data_pagamento?: string | null;
+  valor_original: number;
+  valor_pago: number;
+  forma_pagamento?: FormaPagamento | null;
+  status: StatusContaFinanceira;
+  observacoes?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface MovimentacaoCaixa {
+  id: string;
+  tipo: TipoMovimentacaoCaixa;
+  origem: OrigemMovimentacaoCaixa;
+  descricao: string;
+  forma_pagamento: FormaPagamento;
+  valor: number;
+  data_movimentacao: string;
+  conta_id?: string | null;
+  venda_id?: string | null;
+  compra_id?: string | null;
+  operador_id?: string;
+  operador_nome: string;
+  created_at?: string;
 }
 
 export interface ItemVenda {
@@ -87,7 +210,7 @@ export interface SupabaseConfig {
 }
 
 export interface ItemCarrinhoPDV {
-  id: string; // temporary cart row id
+  id: string;
   produto_id: string;
   codigo_barras: string;
   codigo_interno: string;

@@ -10,10 +10,17 @@ import {
   CheckCircle,
   X,
   Sparkles,
+  Zap,
 } from 'lucide-react';
 import { Produto } from '../../types';
-import { excluirProduto, getProdutos, salvarProduto } from '../../lib/storage';
+import {
+  excluirProduto,
+  getProdutos,
+  salvarProduto,
+  sincronizarCatalogoParaSupabase,
+} from '../../lib/storage';
 import { formatCurrency, formatQuantity } from '../../utils/formatters';
+import { ConfirmDialog } from '../common/ConfirmDialog';
 
 const CATEGORIAS_PADRAO = [
   'Mercearia',
@@ -34,10 +41,15 @@ export const ProdutosScreen: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [selectedCategoria, setSelectedCategoria] = useState<string>('TODAS');
   const [selectedEstoqueFiltro, setSelectedEstoqueFiltro] = useState<string>('TODOS');
+  const [fromSupabase, setFromSupabase] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<string>('');
+  const [isSyncingCatalog, setIsSyncingCatalog] = useState<boolean>(false);
 
   // Modal de Cadastro/Edição
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [editingProduto, setEditingProduto] = useState<Produto | null>(null);
+  const [deletingProduto, setDeletingProduto] = useState<Produto | null>(null);
+  const [isDeleting, setIsDeleting] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [feedbackMsg, setFeedbackMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -58,13 +70,33 @@ export const ProdutosScreen: React.FC = () => {
 
   const loadProdutos = async () => {
     setLoading(true);
+    setLoadError('');
     try {
       const res = await getProdutos();
       setProdutos(res.produtos);
-    } catch (err) {
-      console.error('Erro ao carregar produtos:', err);
+      setFromSupabase(res.fromSupabase);
+      if (res.error) {
+        setLoadError(res.error);
+      }
+    } catch (err: any) {
+      setLoadError(err?.message || 'Erro ao carregar produtos.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleImportCatalog = async () => {
+    setIsSyncingCatalog(true);
+    setLoadError('');
+    try {
+      const res = await sincronizarCatalogoParaSupabase();
+      if (res.success) {
+        await loadProdutos();
+      } else {
+        setLoadError(res.error || 'Erro ao importar catálogo inicial.');
+      }
+    } finally {
+      setIsSyncingCatalog(false);
     }
   };
 
@@ -155,14 +187,24 @@ export const ProdutosScreen: React.FC = () => {
     }
   };
 
-  const handleDeleteProduto = async (prod: Produto) => {
-    if (window.confirm(`Tem certeza que deseja excluir o produto "${prod.nome}"?`)) {
-      const res = await excluirProduto(prod.id);
+  const handleDeleteProduto = (prod: Produto) => {
+    setDeletingProduto(prod);
+  };
+
+  const confirmDeleteProduto = async () => {
+    if (!deletingProduto) return;
+    setIsDeleting(true);
+    try {
+      const res = await excluirProduto(deletingProduto.id);
       if (res.success) {
-        loadProdutos();
+        setDeletingProduto(null);
+        await loadProdutos();
       } else {
-        alert(res.error || 'Não foi possível excluir o produto.');
+        setLoadError(res.error || 'Não foi possível excluir o produto.');
+        setDeletingProduto(null);
       }
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -276,10 +318,53 @@ export const ProdutosScreen: React.FC = () => {
         </div>
 
         <div className="overflow-x-auto">
-          {loading ? (
+          {loadError ? (
+            <div className="p-8 text-center text-rose-300 space-y-2">
+              <AlertTriangle className="w-8 h-8 mx-auto text-rose-400" />
+              <p className="text-sm font-semibold">Erro ao consultar produtos no Supabase</p>
+              <p className="text-xs text-rose-400/90">{loadError}</p>
+            </div>
+          ) : loading ? (
             <div className="p-12 text-center text-slate-500">
               <div className="w-6 h-6 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin mx-auto mb-2"></div>
               <span>Carregando produtos...</span>
+            </div>
+          ) : produtos.length === 0 ? (
+            <div className="p-12 text-center text-slate-400 space-y-4">
+              <Package className="w-10 h-10 mx-auto text-slate-600" />
+              <div>
+                <p className="text-sm font-medium text-slate-200">
+                  Nenhum produto cadastrado ainda
+                </p>
+                <p className="text-xs text-slate-400 mt-1">
+                  Cadastre seus produtos manualmente ou importe o catálogo inicial de mercadinho.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => handleOpenModal()}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold transition-colors flex items-center gap-2"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Cadastrar Primeiro Produto</span>
+                </button>
+                {fromSupabase && (
+                  <button
+                    type="button"
+                    onClick={handleImportCatalog}
+                    disabled={isSyncingCatalog}
+                    className="px-4 py-2 bg-teal-950 hover:bg-teal-900 border border-teal-800 text-teal-300 rounded-lg text-xs font-bold transition-colors flex items-center gap-2 disabled:opacity-50"
+                  >
+                    <Zap className="w-4 h-4 text-teal-400" />
+                    <span>
+                      {isSyncingCatalog
+                        ? 'Importando...'
+                        : 'Importar Catálogo Inicial (15 itens)'}
+                    </span>
+                  </button>
+                )}
+              </div>
             </div>
           ) : filteredProdutos.length === 0 ? (
             <div className="p-12 text-center text-slate-500 space-y-2">
@@ -626,6 +711,16 @@ export const ProdutosScreen: React.FC = () => {
           </div>
         </div>
       )}
+      <ConfirmDialog
+        isOpen={Boolean(deletingProduto)}
+        title="Excluir Produto"
+        description={`Tem certeza que deseja excluir o produto "${deletingProduto?.nome || ''}"? Caso já possua vendas vinculadas, ele será apenas inativado para preservar o histórico fiscal.`}
+        variant="danger"
+        confirmLabel="Confirmar Exclusão"
+        isLoading={isDeleting}
+        onConfirm={confirmDeleteProduto}
+        onCancel={() => setDeletingProduto(null)}
+      />
     </div>
   );
 };
