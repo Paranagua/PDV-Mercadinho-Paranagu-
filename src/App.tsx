@@ -20,8 +20,11 @@ import { getPedidosDelivery } from './lib/storage/delivery';
 import {
   getOperatorDisplayName,
   getSupabase,
+  getSupabaseConfig,
+  hasEnvSupabaseConfig,
   isSupabaseConfigured,
   signOutSupabase,
+  syncPublicConfigToServer,
 } from './lib/supabase/client';
 import { AlertCircle, ArrowRight } from 'lucide-react';
 
@@ -90,6 +93,12 @@ export default function App() {
       if (data.session) {
         const cfg = await getConfiguracoesLoja();
         setConfigLoja(cfg);
+        if (!hasEnvSupabaseConfig()) {
+          const sbCfg = getSupabaseConfig();
+          if (sbCfg.url && sbCfg.anonKey) {
+            void syncPublicConfigToServer(sbCfg.url, sbCfg.anonKey);
+          }
+        }
       }
     } finally {
       setAuthChecking(false);

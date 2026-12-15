@@ -10,6 +10,8 @@ interface StoredConfig {
 let supabaseInstance: SupabaseClient | null = null;
 let currentUrl: string = '';
 let currentKey: string = '';
+let runtimeServerConfig: StoredConfig | null = null;
+let serverConfigSynced: boolean = false;
 
 function isValidHttpUrl(value: string): boolean {
   try {
@@ -67,12 +69,64 @@ export function slugifyStoreName(nomeFantasia?: string): string {
   return slug || 'loja-online';
 }
 
+export async function syncPublicConfigToServer(
+  url: string,
+  anonKey: string
+): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  try {
+    const res = await fetch('/api/public-config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: url.trim(), anonKey: anonKey.trim() }),
+    });
+    if (res.ok) {
+      serverConfigSynced = true;
+      return true;
+    }
+  } catch {
+    // ignore if static-only hosting
+  }
+  return false;
+}
+
+export async function clearPublicConfigOnServer(): Promise<void> {
+  runtimeServerConfig = null;
+  serverConfigSynced = false;
+  if (typeof window === 'undefined') return;
+  try {
+    await fetch('/api/public-config', { method: 'DELETE' });
+  } catch {
+    // ignore
+  }
+}
+
+export async function hydratePublicConfigFromServer(): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  try {
+    const res = await fetch('/api/public-config', { cache: 'no-store' });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { configured?: boolean; url?: string; anonKey?: string };
+    if (data?.configured && data.url && data.anonKey && isValidHttpUrl(data.url)) {
+      runtimeServerConfig = { url: data.url.trim(), anonKey: data.anonKey.trim() };
+      serverConfigSynced = true;
+      if (currentUrl !== runtimeServerConfig.url || currentKey !== runtimeServerConfig.anonKey) {
+        supabaseInstance = null;
+      }
+      return true;
+    }
+  } catch {
+    // ignore if static-only hosting
+  }
+  return false;
+}
+
 export function buildPublicStorefrontUrl(nomeFantasia?: string): string {
   const slug = slugifyStoreName(nomeFantasia);
   if (typeof window === 'undefined') return `?${slug}`;
   const cleanPath = window.location.pathname === '/index.html' ? '/' : window.location.pathname;
   const baseUrl = `${window.location.origin}${cleanPath}?${slug}`;
-  if (hasEnvSupabaseConfig()) {
+  if (hasEnvSupabaseConfig() || serverConfigSynced) {
     return baseUrl;
   }
   const cfg = getSupabaseConfig();
@@ -119,6 +173,14 @@ export function getSupabaseConfig(): { url: string; anonKey: string; isConfigure
     }
   }
 
+  if (runtimeServerConfig && isValidHttpUrl(runtimeServerConfig.url)) {
+    return {
+      url: runtimeServerConfig.url,
+      anonKey: runtimeServerConfig.anonKey,
+      isConfigured: true,
+    };
+  }
+
   const envUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim();
   const envKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
 
@@ -151,6 +213,7 @@ export function saveSupabaseConfig(url: string, anonKey: string): void {
   supabaseInstance = null;
   currentUrl = '';
   currentKey = '';
+  void syncPublicConfigToServer(cleanUrl, cleanKey);
 }
 
 export function clearSupabaseConfig(): void {
@@ -159,6 +222,7 @@ export function clearSupabaseConfig(): void {
   supabaseInstance = null;
   currentUrl = '';
   currentKey = '';
+  void clearPublicConfigOnServer();
 }
 
 export function getSupabase(): SupabaseClient | null {

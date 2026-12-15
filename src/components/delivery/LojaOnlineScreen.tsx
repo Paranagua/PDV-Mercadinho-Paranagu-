@@ -37,7 +37,10 @@ import {
   getCatalogoLojaPublico,
   RespostaPedidoPublico,
 } from '../../lib/storage/delivery';
-import { isSupabaseConfigured } from '../../lib/supabase/client';
+import {
+  hydratePublicConfigFromServer,
+  isSupabaseConfigured,
+} from '../../lib/supabase/client';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 
 interface LojaOnlineScreenProps {
@@ -63,6 +66,7 @@ const STATUS_LABEL: Record<StatusPedidoDelivery, { label: string; desc: string; 
 
 export const LojaOnlineScreen: React.FC<LojaOnlineScreenProps> = ({ onExitStorefront }) => {
   const [loading, setLoading] = useState<boolean>(true);
+  const [supabaseReady, setSupabaseReady] = useState<boolean>(() => isSupabaseConfigured());
   const [loadError, setLoadError] = useState<string | null>(null);
   const [lojaNome, setLojaNome] = useState<string>('Mercadinho Paranaguá');
   const [lojaEndereco, setLojaEndereco] = useState<string>('');
@@ -127,6 +131,10 @@ export const LojaOnlineScreen: React.FC<LojaOnlineScreenProps> = ({ onExitStoref
     setLoading(true);
     setLoadError(null);
     try {
+      if (!isSupabaseConfigured()) {
+        await hydratePublicConfigFromServer();
+      }
+      setSupabaseReady(isSupabaseConfigured());
       const res = await getCatalogoLojaPublico();
       setLojaNome(res.loja.nome_fantasia || 'Mercadinho Paranaguá');
       setLojaEndereco(
@@ -893,7 +901,7 @@ export const LojaOnlineScreen: React.FC<LojaOnlineScreenProps> = ({ onExitStoref
       </div>
 
       {/* Aviso se aberta externamente sem conexão ao Supabase */}
-      {!isSupabaseConfigured() && !onExitStorefront && (
+      {!loading && !supabaseReady && !onExitStorefront && (
         <div className="max-w-7xl mx-auto w-full px-4 sm:px-6 mt-4">
           <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />

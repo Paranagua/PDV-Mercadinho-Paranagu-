@@ -47,8 +47,10 @@ import {
 import {
   buildPublicStorefrontUrl,
   getSupabase,
+  getSupabaseConfig,
   hasEnvSupabaseConfig,
   isSupabaseConfigured,
+  syncPublicConfigToServer,
 } from '../../lib/supabase/client';
 import { formatCurrency, formatDateTime, playBeep } from '../../utils/formatters';
 import { ConfirmDialog } from '../common/ConfirmDialog';
@@ -253,16 +255,20 @@ export const DeliveryAdminScreen: React.FC<DeliveryAdminScreenProps> = ({
     });
   }, [pedidos, statusFiltro, searchPedido]);
 
-  const handleCopyStoreLink = () => {
+  const handleCopyStoreLink = async () => {
+    if (!hasEnvSupabaseConfig() && isSupabaseConfigured()) {
+      const cfg = getSupabaseConfig();
+      if (cfg.url && cfg.anonKey) {
+        await syncPublicConfigToServer(cfg.url, cfg.anonKey);
+      }
+    }
     const shareUrl = buildPublicStorefrontUrl(configLoja.nome_fantasia);
     navigator.clipboard.writeText(shareUrl);
     setCopiedLink(true);
-    if (!hasEnvSupabaseConfig() && isSupabaseConfigured()) {
-      setBanner({
-        type: 'success',
-        text: 'Link da Loja Online copiado! Como você conectou o Supabase pela tela Configurações, este link já inclui os dados públicos da conexão para funcionar em aba anônima e no celular dos clientes.',
-      });
-    }
+    setBanner({
+      type: 'success',
+      text: `Link da Loja Online copiado: ${shareUrl}`,
+    });
     setTimeout(() => setCopiedLink(false), 3000);
   };
 
